@@ -34,6 +34,10 @@ export async function storeImage(file: File, folder = "karan-collection"): Promi
     return json.secure_url.replace("/upload/", "/upload/f_auto,q_auto/");
   }
 
+  if (process.env.VERCEL) {
+    // Serverless hosts have no lasting disk: uploads would vanish, so require Cloudinary there.
+    throw new HttpError(503, "Image uploads need Cloudinary on this host: add CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET in the Vercel project settings.");
+  }
   await fs.mkdir(UPLOAD_DIR, { recursive: true });
   const name = `${Date.now().toString(36)}-${crypto.randomBytes(6).toString("hex")}.${ext}`;
   await fs.writeFile(path.join(UPLOAD_DIR, name), bytes);

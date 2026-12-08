@@ -24,10 +24,27 @@ async function connect(): Promise<DB> {
     const pool = new Pool({
       connectionString: process.env.DATABASE_URL,
       ssl: process.env.DATABASE_SSL === "true" ? { rejectUnauthorized: false } : undefined,
-      max: 10,
+      max: process.env.VERCEL ? 3 : 10, // serverless: many small instances, keep each pool small
     });
     db = drizzle(pool, { schema });
-    await migrate(db, { migrationsFolder: MIGRATIONS });
+    // Several serverless instances can cold-start at once: let only one migrate and seed at a time.
+    // Session advisory locks need a direct connection (not a transaction pooler such as Neon's -pooler host).
+    const direct = process.env.DATABASE_URL_UNPOOLED || process.env.POSTGRES_URL_NON_POOLING;
+    const { Client } = await import("pg");
+    const directClient = direct ? new Client({ connectionString: direct, ssl: process.env.DATABASE_SSL === "true" ? { rejectUnauthorized: false } : undefined }) : null;
+    const pooled = directClient ? null : await pool.connect();
+    if (directClient) await directClient.connect();
+    const client = (directClient ?? pooled)!;
+    try {
+      await client.query("select pg_advisory_lock(727001)");
+      const locked = drizzle(client, { schema });
+      await migrate(locked, { migrationsFolder: MIGRATIONS });
+      await seedIfEmpty(locked as unknown as DB);
+    } finally {
+      await client.query("select pg_advisory_unlock(727001)").catch(() => {});
+      if (directClient) await directClient.end(); else pooled!.release();
+    }
+    return db;
   } else {
     const { PGlite } = await import("@electric-sql/pglite");
     const { drizzle } = await import("drizzle-orm/pglite");
